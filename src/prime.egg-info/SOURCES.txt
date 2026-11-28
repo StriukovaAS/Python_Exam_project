@@ -1,3 +1,4 @@
+README.md
 pyproject.toml
 src/prime/__init__.py
 src/prime/__main__.py
