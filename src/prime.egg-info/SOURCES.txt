@@ -1,0 +1,12 @@
+README.md
+pyproject.toml
+src/prime/__init__.py
+src/prime/__main__.py
+src/prime/cli.py
+src/prime/config.py
+src/prime.egg-info/PKG-INFO
+src/prime.egg-info/SOURCES.txt
+src/prime.egg-info/dependency_links.txt
+src/prime.egg-info/entry_points.txt
+src/prime.egg-info/requires.txt
+src/prime.egg-info/top_level.txt
