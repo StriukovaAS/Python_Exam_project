@@ -1,0 +1,36 @@
+# Секреты
+.env
+
+# Локальные данные
+data/*.db
+data/*.sqlite
+data/*.parquet
+!data/.gitkeep
+
+# Логи
+logs/*.log
+!logs/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
