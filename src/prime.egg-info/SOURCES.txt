@@ -4,6 +4,8 @@ src/prime/__init__.py
 src/prime/__main__.py
 src/prime/cli.py
 src/prime/config.py
+src/prime/db.py
+src/prime/logging_setup.py
 src/prime.egg-info/PKG-INFO
 src/prime.egg-info/SOURCES.txt
 src/prime.egg-info/dependency_links.txt
