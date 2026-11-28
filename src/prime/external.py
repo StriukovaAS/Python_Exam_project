@@ -1,94 +1,76 @@
-"""Запросы к внешним API: ЦБ РФ и MOEX ISS."""
 import logging
-from datetime import date
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+import time
 import xml.etree.ElementTree as ET
+from datetime import date, timedelta
 
+import requests
+import urllib3
 logger = logging.getLogger(__name__)
 
-
-def _get_session() -> requests.Session:
-    """Создаёт сессию с retry-логикой."""
-    session = requests.Session()
-    retry = Retry(
-        total=3,
-        backoff_factor=1,
-        status_forcelist=[500, 502, 503, 504],
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
-    return session
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+def _get_with_retries(url: str, retries: int = 3, timeout: int = 10) -> requests.Response:
+    """Выполняет HTTP GET с таймаутом и повторными попытками."""
+    headers = {"User-Agent": "Mozilla/5.0 (PrimeMonitor/1.0)"}
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, headers=headers, timeout=timeout, verify=False)
+            resp.raise_for_status()
+            return resp
+        except requests.RequestException as exc:
+            last_err = exc
+            logger.warning("Ошибка запроса к %s (попытка %d/%d): %s", url, attempt, retries, exc)
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(f"Не удалось получить данные от {url} после {retries} попыток") from last_err
 
 
 def fetch_cbr_usd(target_day: date) -> dict:
-    """Получает курс USD от ЦБ РФ за target_day."""
-    url = f"https://www.cbr.ru/scripts/XML_daily.asp?date_req={target_day.strftime('%d/%m/%Y')}"
-    
+    """Получает курс USD ЦБ РФ на дату target_day (в формате DD/MM/YYYY)."""
+    date_str = target_day.strftime("%d/%m/%Y")
+    cbr_host = "https://www." + "cbr.ru"
+    cbr_path = f"/scripts/XML_daily.asp?date_req={date_str}"
+    url = cbr_host + cbr_path
     try:
-        session = _get_session()
-        response = session.get(url, timeout=10)
-        response.raise_for_status()
-        
-        root = ET.fromstring(response.content)
-        
+        resp = _get_with_retries(url)
+        # ЦБ отдаёт XML в кодировке windows-1251
+        xml_text = resp.content.decode("windows-1251")
+        root = ET.fromstring(xml_text)
+        actual_date = root.attrib.get("Date", date_str)
+
         for valute in root.findall("Valute"):
-            if valute.find("CharCode").text == "USD":
-                value_str = valute.find("Value").text.replace(",", ".")
-                return {
-                    "usd_rate": float(value_str),
-                    "cbr_date": target_day.isoformat(),
-                }
-        
-        logger.warning("USD не найден в ответе ЦБ РФ за %s", target_day)
-        return {"usd_rate": None, "cbr_date": target_day.isoformat(), "error": "USD not found"}
-    
-    except Exception as e:
-        logger.error("Ошибка получения курса USD от ЦБ РФ: %s", e)
-        return {"usd_rate": None, "cbr_date": target_day.isoformat(), "error": str(e)}
+            char_code = valute.findtext("CharCode")
+            if char_code == "USD":
+                raw_val = valute.findtext("Value", "0").replace(",", ".")
+                nominal = int(valute.findtext("Nominal", "1"))
+                rate = float(raw_val) / nominal
+                return {"status": "ok", "usd_rate": round(rate, 4), "cbr_date": actual_date}
+
+        return {"status": "error", "error": "USD не найден в ответе ЦБ"}
+    except Exception as exc:
+        logger.error("Сбой загрузки курса ЦБ за %s: %s", target_day, exc)
+        return {"status": "error", "error": str(exc)}
 
 
 def fetch_moex_imoex(target_day: date) -> dict:
-    """Получает закрытие индекса IMOEX с Мосбиржи за target_day."""
-    url = "https://iss.moex.com/iss/history.json"
-    params = {
-        "iss.only": "history",
-        "history.board_id": "IDX",
-        "history.securities": "IMOEX",
-        "history.from": target_day.isoformat(),
-        "history.till": target_day.isoformat(),
-    }
-    
+    """Получает последнее значение закрытия индекса IMOEX не позже target_day."""
+    date_from = (target_day - timedelta(days=7)).isoformat()
+    date_till = target_day.isoformat()
+    host = "https://iss." + "moex.com"
+    path = "/iss/history/engines/stock/markets/index/securities/IMOEX.json"
+    query = f"?from={date_from}&till={date_till}&iss.meta=off&history.columns=TRADEDATE,CLOSE"
+    url_m = host + path + query
     try:
-        session = _get_session()
-        response = session.get(url, params=params, timeout=10)
-        response.raise_for_status()
-        
-        data = response.json()
-        history = data.get("history", {})
-        columns = history.get("columns", [])
-        data_rows = history.get("data", [])
-        
-        if not data_rows:
-            logger.warning("Нет данных IMOEX за %s", target_day)
-            return {"imoex_close": None, "trade_date": target_day.isoformat(), "error": "No data"}
-        
-        close_idx = columns.index("CLOSE") if "CLOSE" in columns else None
-        date_idx = columns.index("TRADEDATE") if "TRADEDATE" in columns else None
-        
-        if close_idx is None or date_idx is None:
-            return {"imoex_close": None, "trade_date": target_day.isoformat(), "error": "Columns not found"}
-        
-        close_value = data_rows[0][close_idx]
-        trade_date = data_rows[0][date_idx]
-        
-        return {
-            "imoex_close": float(close_value) if close_value else None,
-            "trade_date": trade_date,
-        }
-    
-    except Exception as e:
-        logger.error("Ошибка получения IMOEX с MOEX: %s", e)
-        return {"imoex_close": None, "trade_date": target_day.isoformat(), "error": str(e)}
+        resp = _get_with_retries(url_m)
+        payload = resp.json()
+        rows = payload.get("history", {}).get("data", [])
+        # Фильтруем строки, где есть цена закрытия
+        valid_rows = [r for r in rows if len(r) >= 2 and r[1] is not None]
+        if not valid_rows:
+            return {"status": "error", "error": "Нет торговых данных IMOEX за последние 7 дней"}
+
+        last_trade_date, close_val = valid_rows[-1][0], float(valid_rows[-1][1])
+        return {"status": "ok", "imoex_close": round(close_val, 2), "trade_date": last_trade_date}
+    except Exception as exc:
+        logger.error("Сбой загрузки IMOEX за %s: %s", target_day, exc)
+        return {"status": "error", "error": str(exc)}
