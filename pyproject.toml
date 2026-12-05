@@ -11,6 +11,8 @@ dependencies = [
     "requests>=2.31.0",
     "psycopg>=3.3.9",
     "certifi>=2026.11.20",
+    "matplotlib>=3.8.0",
+    "streamlit>=1.40.0",
 ]
 
 [project.scripts]

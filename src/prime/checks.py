@@ -6,97 +6,84 @@ from pathlib import Path
 
 import pandas as pd
 
-from prime.db import LOCAL_DB_PATH
+from prime.config import Settings, get_settings
+from prime.db import LOCAL_DB_PATH, init_local_db
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
+@dataclass(frozen=True)
 class CheckResult:
     name: str
     passed: bool
     details: str
 
 
+def _sum(frame: pd.DataFrame, column: str) -> float:
+    return float(frame[column].sum()) if not frame.empty else 0.0
+
+
 def run_quality_checks(
     target_day: date,
     data: dict[str, pd.DataFrame],
     db_path: Path = LOCAL_DB_PATH,
+    settings: Settings | None = None,
 ) -> tuple[bool, list[CheckResult]]:
-    """
-    Выполняет 5 проверок качества данных за target_day.
-    Возвращает (all_passed: bool, results: list[CheckResult]).
-    Если all_passed == False, бизнес-алёрты запускать нельзя!
-    """
+    settings = settings or get_settings()
     results: list[CheckResult] = []
-    df_p = data["payments"]
-    df_a = data["activity"]
+    payments = data["payments"]
+    subscriptions = data["subscriptions"]
+    activity = data["activity"]
 
-    total_success = int(df_p["success_count"].sum()) if not df_p.empty else 0
-    total_failed = int(df_p["failed_count"].sum()) if not df_p.empty else 0
-    total_revenue = float(df_p["revenue"].sum()) if not df_p.empty else 0.0
+    total_success = int(_sum(payments, "success_count"))
+    total_failed = int(_sum(payments, "failed_count"))
+    total_revenue = _sum(payments, "revenue")
+    tx_count = int(_sum(activity, "tx_count"))
+    sessions_count = int(_sum(activity, "sessions_count"))
+    tickets_count = int(_sum(activity, "tickets_count"))
 
-    tx_count = int(df_a["tx_count"].iloc[0]) if not df_a.empty else 0
-    sessions_count = int(df_a["sessions_count"].iloc[0]) if not df_a.empty else 0
-    tickets_count = int(df_a["tickets_count"].iloc[0]) if not df_a.empty else 0
-
-    # 1. Проверка наличия данных за день (ловит 14-15 апреля)
     if total_success == 0:
         results.append(CheckResult(
-            name="day_not_empty",
-            passed=False,
-            details=f"За {target_day} отсутствуют успешные платежи (тикеты поддержки: {tickets_count})."
+            "day_not_empty",
+            False,
+            f"За {target_day} нет успешных платежей; обращений в поддержку: {tickets_count}.",
         ))
     else:
-        results.append(CheckResult(
-            name="day_not_empty",
-            passed=True,
-            details=f"Успешных платежей: {total_success}."
-        ))
+        results.append(CheckResult("day_not_empty", True, f"Успешных платежей: {total_success}."))
 
-    # 2. Проверка полноты суток по времени последнего платежа (ловит 30 августа / отчёт 31 августа)
-    if not df_p.empty and df_p["max_paid_at"].notna().any():
-        max_ts = pd.to_datetime(df_p["max_paid_at"], utc=True).max()
-        cutoff_ts = datetime.combine(target_day, time(21, 0), tzinfo=timezone.utc)
-        if max_ts < cutoff_ts:
-            results.append(CheckResult(
-                name="day_completeness_time",
-                passed=False,
-                details=f"Неполный день: последний платёж в {max_ts.strftime('%H:%M UTC')} (ожидалось после 21:00 UTC)."
-            ))
-        else:
-            results.append(CheckResult(
-                name="day_completeness_time",
-                passed=True,
-                details=f"Последний платёж в {max_ts.strftime('%H:%M UTC')}."
-            ))
-    else:
+    timestamps = pd.to_datetime(payments.get("max_paid_at"), errors="coerce", utc=True).dropna()
+    if timestamps.empty:
         results.append(CheckResult(
-            name="day_completeness_time",
-            passed=False,
-            details="Нет временных меток платежей для проверки полноты дня."
-        ))
-
-    # 3. Согласованность таблиц (платежи vs транзакции и сессии)
-    if total_success > 0 and (tx_count == 0 or sessions_count == 0):
-        results.append(CheckResult(
-            name="cross_table_consistency",
-            passed=False,
-            details=f"Рассинхрон выгрузки: платежей {total_success}, но транзакций={tx_count}, сессий={sessions_count}."
+            "day_completeness_time", False, "Нет временных меток платежей для проверки полноты дня."
         ))
     else:
+        latest = timestamps.max()
+        cutoff = datetime.combine(
+            target_day, time(settings.dq_completeness_hour, 0), tzinfo=timezone.utc
+        )
+        passed = latest >= cutoff
         results.append(CheckResult(
-            name="cross_table_consistency",
-            passed=True,
-            details=f"Таблицы согласованы (tx={tx_count}, sessions={sessions_count})."
+            "day_completeness_time",
+            passed,
+            (
+                f"Последний платёж: {latest.strftime('%H:%M UTC')}; "
+                f"порог полноты: {settings.dq_completeness_hour:02d}:00 UTC."
+            ),
         ))
 
-    # 4. Проверка объёма относительно исторической медианы из локальной БД
+    consistent = total_success == 0 or (tx_count > 0 and sessions_count > 0)
+    results.append(CheckResult(
+        "cross_table_consistency",
+        consistent,
+        f"Платежи={total_success}, успешные транзакции={tx_count}, сессии={sessions_count}.",
+    ))
+
     volume_passed = True
-    volume_msg = "Недостаточно истории в локальной БД для сравнения объёма."
+    volume_details = "Недостаточно истории для сравнения объёма."
     if db_path.exists():
+        init_local_db(db_path)
         with sqlite3.connect(db_path) as conn:
-            hist = pd.read_sql(
+            history = pd.read_sql(
                 """
                 SELECT event_date, SUM(success_count) AS cnt
                 FROM daily_payments
@@ -108,41 +95,57 @@ def run_quality_checks(
                 conn,
                 params=(target_day.isoformat(),),
             )
-        if len(hist) >= 5:
-            median_cnt = float(hist["cnt"].median())
-            if median_cnt > 0 and total_success < median_cnt * 0.65:
-                volume_passed = False
-                volume_msg = (
-                    f"Подозрительно низкий объём платежей: {total_success} "
-                    f"против медианы {median_cnt:.0f} (-{(1 - total_success / median_cnt):.0%})."
+        history = history.loc[history["cnt"] > 0]
+        if len(history) >= settings.dq_min_history:
+            median_count = float(history["cnt"].median())
+            if median_count > 0:
+                ratio = total_success / median_count
+                volume_passed = ratio >= settings.dq_volume_ratio
+                volume_details = (
+                    f"Платежей: {total_success}; медиана предыдущих дней: {median_count:.0f}; "
+                    f"доля: {ratio:.0%}; минимум: {settings.dq_volume_ratio:.0%}."
                 )
-            else:
-                volume_msg = f"Объём в норме: {total_success} (медиана {median_cnt:.0f})."
+    results.append(CheckResult("volume_vs_median", volume_passed, volume_details))
 
-    results.append(CheckResult(name="volume_vs_median", passed=volume_passed, details=volume_msg))
+    numeric_columns = ("success_count", "failed_count", "revenue")
+    invalid_numbers = any(
+        (payments[column] < 0).any() for column in numeric_columns if column in payments
+    )
+    attempts = total_success + total_failed
+    fail_rate = total_failed / attempts if attempts else 0.0
+    values_passed = not invalid_numbers and fail_rate <= settings.dq_max_fail_rate
+    results.append(CheckResult(
+        "values_and_fail_rate",
+        values_passed,
+        (
+            f"Отрицательные значения: {'да' if invalid_numbers else 'нет'}; "
+            f"доля неуспешных оплат: {fail_rate:.1%}; "
+            f"максимум: {settings.dq_max_fail_rate:.0%}."
+        ),
+    ))
 
-    # 5. Инвариант корректности значений и доли ошибок шлюза
-    total_attempts = total_success + total_failed
-    fail_rate = (total_failed / total_attempts) if total_attempts > 0 else 0.0
-    if total_revenue < 0 or fail_rate > 0.30:
-        results.append(CheckResult(
-            name="values_and_fail_rate",
-            passed=False,
-            details=f"Аномальные значения: revenue={total_revenue:.2f}, доля failed={fail_rate:.1%}."
-        ))
-    else:
-        results.append(CheckResult(
-            name="values_and_fail_rate",
-            passed=True,
-            details=f"Значения корректны (доля failed={fail_rate:.1%})."
-        ))
+    subscription_columns = ("active_count", "new_count", "canceled_count")
+    invalid_subscriptions = any(
+        (subscriptions[column] < 0).any()
+        for column in subscription_columns
+        if column in subscriptions
+    )
+    results.append(CheckResult(
+        "subscription_values",
+        not invalid_subscriptions,
+        "Количества подписок неотрицательны." if not invalid_subscriptions
+        else "Обнаружены отрицательные количества подписок.",
+    ))
 
-    all_passed = all(r.passed for r in results)
-    for r in results:
-        level = logging.INFO if r.passed else logging.WARNING
-        logger.log(level, "DQ [%s] %s: %s", "OK" if r.passed else "FAIL", r.name, r.details)
-
-    return all_passed, results
+    for result in results:
+        logger.log(
+            logging.INFO if result.passed else logging.WARNING,
+            "DQ %s %s: %s",
+            "OK" if result.passed else "FAIL",
+            result.name,
+            result.details,
+        )
+    return all(result.passed for result in results), results
 
 
 def save_dq_results(
@@ -151,15 +154,14 @@ def save_dq_results(
     results: list[CheckResult],
     db_path: Path = LOCAL_DB_PATH,
 ) -> None:
-    """Сохраняет результаты проверок качества в локальную БД (для дашборда и логов)."""
-    rep_str = report_date.isoformat()
+    init_local_db(db_path)
+    report_str = report_date.isoformat()
     with sqlite3.connect(db_path) as conn:
-        conn.execute("DELETE FROM dq_results WHERE report_date = ?", (rep_str,))
-        rows = [
-            (rep_str, target_day.isoformat(), r.name, int(r.passed), r.details)
-            for r in results
-        ]
+        conn.execute("DELETE FROM dq_results WHERE report_date = ?", (report_str,))
         conn.executemany(
-            "INSERT INTO dq_results (report_date, event_date, check_name, passed, details) VALUES (?, ?, ?, ?, ?)",
-            rows,
+            "INSERT INTO dq_results VALUES (?, ?, ?, ?, ?)",
+            [
+                (report_str, target_day.isoformat(), result.name, int(result.passed), result.details)
+                for result in results
+            ],
         )

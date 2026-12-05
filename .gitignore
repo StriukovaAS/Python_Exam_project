@@ -1,10 +1,8 @@
 # Секреты
 .env
 
-# Локальные данные
-data/*.db
-data/*.sqlite
-data/*.parquet
+# Локальные данные, отчёты и графики
+data/*
 !data/.gitkeep
 
 # Логи

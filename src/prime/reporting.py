@@ -1,0 +1,242 @@
+import logging
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+
+from prime.anomalies import Anomaly, detect_anomalies, get_unsent_anomalies, mark_alert_sent
+from prime.checks import CheckResult, run_quality_checks
+from prime.config import Settings, get_settings
+from prime.db import (
+    extract_day,
+    fetch_range_from_source,
+    init_local_db,
+    save_range_to_local,
+)
+from prime.external import fetch_external_data
+from prime.factors import create_waterfall_chart, factor_analysis_revenue
+from prime.metrics import (
+    calculate_daily_metrics,
+    get_metrics_summary,
+    save_daily_metrics_for_range,
+)
+from prime.storage import (
+    finish_run,
+    is_delivered,
+    mark_delivered,
+    save_report_results,
+    start_run,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ReportResult:
+    report_date: date
+    target_day: date
+    text: str
+    text_path: Path
+    chart_path: Path
+    dq_ok: bool
+    anomalies: list[Anomaly]
+
+
+def _money(value: float) -> str:
+    return f"{value:,.2f} ₽".replace(",", " ")
+
+
+def _change(current: float, previous: float) -> str:
+    if previous == 0:
+        return "н/д"
+    return f"{current / previous - 1:+.1%}"
+
+
+def format_report(
+    report_date: date,
+    target_day: date,
+    daily: dict,
+    previous_daily: dict,
+    weekly: dict,
+    factors: dict,
+    dq_results: list[CheckResult],
+    external: dict,
+    anomalies: list[Anomaly],
+) -> str:
+    failed_checks = [result for result in dq_results if not result.passed]
+    lines = [
+        f"ПРАЙМ — отчёт за {report_date.isoformat()}",
+        f"События: {target_day.isoformat()}, границы дня по UTC",
+        "",
+        "КАЧЕСТВО ДАННЫХ: " + ("ОК" if not failed_checks else "ЕСТЬ ПРОБЛЕМЫ"),
+    ]
+    if failed_checks:
+        lines.extend(f"• {result.name}: {result.details}" for result in failed_checks)
+        lines.append("Бизнес-алёрты заблокированы; нулевые показатели не трактуются как падение.")
+
+    lines.extend([
+        "",
+        f"ДЕНЬ ({target_day.isoformat()})",
+        f"• Выручка: {_money(daily['revenue'])} ({_change(daily['revenue'], previous_daily['revenue'])} ко вчера)",
+        f"• Успешные оплаты: {daily['success_payments']} ({_change(daily['success_payments'], previous_daily['success_payments'])})",
+        f"• Средний платёж: {_money(daily['avg_payment'])}",
+        f"• Доля ошибок оплаты: {daily['payment_failure_rate']:.1%}",
+        f"• Подписки: {daily['active_subs']} активных, +{daily['new_subs']} новых, −{daily['canceled_subs']} отмен",
+        f"• Дневной отток: {daily['churn_rate']:.2%}",
+        f"• Сессии: {daily['sessions']}; обращения: {daily['tickets']}",
+        "",
+        f"НЕДЕЛЯ ({weekly['period']})",
+        f"• Выручка: {_money(weekly['revenue'])} ({_change(weekly['revenue'], factors['revenue_period1'])} к прошлой неделе)",
+        f"• Оплаты: {weekly['success_payments']}; средний платёж: {_money(weekly['avg_payment'])}",
+        f"• Активные в конце: {weekly['active_subs']}; в среднем: {weekly['avg_active_subs']:.1f}",
+        f"• Новые: {weekly['new_subs']}; отмены: {weekly['canceled_subs']}; отток: {weekly['churn_rate']:.2%}",
+        "",
+        "ИЗМЕНЕНИЕ НЕДЕЛЬНОЙ ВЫРУЧКИ",
+        f"• Активные подписки: {_money(factors['factor_active'])}",
+        f"• Платежи на подписку: {_money(factors['factor_payments'])}",
+        f"• Средний платёж: {_money(factors['factor_avg'])}",
+        f"• Итого: {_money(factors['delta_revenue'])}",
+        "",
+        "ВНЕШНИЙ ФОН",
+    ])
+    cbr = external["cbr"]
+    if cbr["status"] == "ok":
+        lines.append(f"• USD ЦБ РФ: {cbr['usd_rate']:.4f} ₽ на {cbr['cbr_date']}")
+    else:
+        lines.append(f"• USD ЦБ РФ: недоступно ({cbr['error']})")
+    moex = external["moex"]
+    if moex["status"] == "ok":
+        lines.append(f"• IMOEX: {moex['imoex_close']:.2f} на {moex['trade_date']}")
+    else:
+        lines.append(f"• IMOEX: недоступно ({moex['error']})")
+    if anomalies:
+        lines.extend(["", "АНОМАЛИИ"])
+        lines.extend(f"• {anomaly.message}" for anomaly in anomalies)
+    elif not failed_checks:
+        lines.extend(["", "Аномалий по настроенным правилам не обнаружено."])
+    return "\n".join(lines)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def _safe_error(exc: Exception, settings: Settings) -> str:
+    message = f"{type(exc).__name__}: {exc}"
+    for secret in (settings.dsn, settings.telegram_bot_token, settings.telegram_chat_id):
+        if secret:
+            message = message.replace(secret, "***")
+    return message[:4000]
+
+
+def build_report(
+    report_date: date,
+    *,
+    send_telegram: bool = False,
+    output_path: Path | None = None,
+    settings: Settings | None = None,
+    sender=None,
+) -> ReportResult:
+    settings = settings or get_settings()
+    init_local_db(settings.db_path)
+    target_day = report_date - timedelta(days=1)
+    run_id = start_run(report_date, target_day, settings.db_path)
+    logger.info("Запуск run_id=%d, отчёт=%s, события=%s", run_id, report_date, target_day)
+    try:
+        if target_day < settings.source_start:
+            raise ValueError(f"Дата событий раньше доступной истории {settings.source_start}")
+        if report_date > settings.history_end:
+            raise ValueError(f"Дата отчёта позже доступной истории {settings.history_end}")
+
+        start_day = max(
+            settings.source_start,
+            target_day - timedelta(days=settings.history_days - 1),
+        )
+        raw_data = fetch_range_from_source(start_day, target_day, settings)
+        save_range_to_local(start_day, target_day, raw_data, settings.db_path)
+        current_data = extract_day(raw_data, target_day)
+        dq_ok, dq_results = run_quality_checks(
+            target_day, current_data, settings.db_path, settings
+        )
+
+        external = fetch_external_data(target_day, settings)
+        save_daily_metrics_for_range(start_day, target_day, settings.db_path)
+        metrics = get_metrics_summary(target_day, settings.db_path)
+        previous_daily = calculate_daily_metrics(target_day - timedelta(days=1), settings.db_path)
+        factors = factor_analysis_revenue(target_day, settings.db_path)
+        chart_path = create_waterfall_chart(
+            factors, settings.reports_dir / f"waterfall_{target_day.isoformat()}.png"
+        )
+        anomalies = detect_anomalies(target_day, settings.db_path, settings) if dq_ok else []
+        text = format_report(
+            report_date,
+            target_day,
+            metrics["daily"],
+            previous_daily,
+            metrics["weekly"],
+            factors,
+            dq_results,
+            external,
+            anomalies,
+        )
+        save_report_results(
+            report_date,
+            target_day,
+            dq_results,
+            metrics["weekly"],
+            factors,
+            chart_path,
+            external,
+            anomalies,
+            settings.db_path,
+        )
+        text_path = output_path or settings.reports_dir / f"report_{report_date.isoformat()}.txt"
+        _write_atomic(text_path, text + "\n")
+
+        if send_telegram:
+            if sender is None and not settings.telegram_configured:
+                logger.warning("Telegram не настроен; отчёт сохранён в файл")
+            else:
+                if sender is None:
+                    from prime.telegram import TelegramSender
+
+                    sender = TelegramSender(settings)
+                report_key = report_date.isoformat()
+                if not is_delivered("report", report_key, settings.db_path):
+                    sender.send_message(text)
+                    mark_delivered("report", report_key, settings.db_path)
+                if not dq_ok and not is_delivered("quality", report_key, settings.db_path):
+                    failed = [result for result in dq_results if not result.passed]
+                    sender.send_message(
+                        f"Качество данных ПРАЙМ за {target_day}:\n"
+                        + "\n".join(f"• {result.details}" for result in failed)
+                        + "\nБизнес-алёрты заблокированы."
+                    )
+                    mark_delivered("quality", report_key, settings.db_path)
+                if not is_delivered("chart", report_key, settings.db_path):
+                    sender.send_photo(chart_path, f"Факторный анализ выручки, {target_day}")
+                    mark_delivered("chart", report_key, settings.db_path)
+                for anomaly in get_unsent_anomalies(
+                    target_day, settings.db_path, settings.alert_cooldown_days
+                ):
+                    sender.send_message(f"Аномалия ПРАЙМ за {target_day}:\n{anomaly.message}")
+                    mark_alert_sent(anomaly, settings.db_path)
+                logger.info("Telegram: новые сообщения для %s обработаны", report_key)
+
+        finish_run(
+            run_id,
+            "success",
+            settings.db_path,
+            telegram_sent=is_delivered("report", report_date.isoformat(), settings.db_path),
+        )
+        logger.info("Успешное завершение run_id=%d", run_id)
+        return ReportResult(
+            report_date, target_day, text, text_path, chart_path, dq_ok, anomalies
+        )
+    except Exception as exc:
+        error = _safe_error(exc, settings)
+        finish_run(run_id, "failed", settings.db_path, error=error)
+        logger.error("Ошибка run_id=%d: %s", run_id, error)
+        raise
