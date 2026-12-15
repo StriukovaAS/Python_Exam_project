@@ -44,6 +44,11 @@ class Settings:
     alert_relative_change: float
     alert_failed_rate_delta: float
     alert_cooldown_days: int
+    llm_enabled: bool
+    llm_base_url: str
+    llm_model: str
+    llm_timeout: float
+    llm_state_file: Path
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -70,11 +75,26 @@ class Settings:
             alert_relative_change=float(os.getenv("PRIME_ALERT_RELATIVE_CHANGE", "0.20")),
             alert_failed_rate_delta=float(os.getenv("PRIME_ALERT_FAILED_RATE_DELTA", "0.10")),
             alert_cooldown_days=int(os.getenv("PRIME_ALERT_COOLDOWN_DAYS", "6")),
+            llm_enabled=os.getenv("LLM_ENABLED", "false").lower() == "true",
+            llm_base_url=os.getenv("LLM_BASE_URL", "http://localhost:8080/v1").rstrip("/"),
+            llm_model=os.getenv("LLM_MODEL", "Qwen3.8-Flash-Next"),
+            llm_timeout=float(os.getenv("LLM_TIMEOUT", "90")),
+            llm_state_file=_env_path("PRIME_LLM_STATE_FILE", "data/llm_switch.txt"),
         )
         settings.validate()
         return settings
 
     @property
+    def is_llm_active(self) -> bool:
+        if os.getenv("PRIME_LLM_FORCE_OFF") == "1":
+            return False
+        if self.llm_state_file.exists():
+            return self.llm_state_file.read_text(encoding="utf-8").strip().lower() == "true"
+        return self.llm_enabled
+
+    def set_llm_state(self, enabled: bool) -> None:
+        self.llm_state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.llm_state_file.write_text("true" if enabled else "false", encoding="utf-8")
     def telegram_configured(self) -> bool:
         placeholders = {"", "your_bot_token_here", "your_chat_id_here"}
         return (

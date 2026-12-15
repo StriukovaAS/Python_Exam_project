@@ -181,6 +181,35 @@ def build_report(
             external,
             anomalies,
         )
+        if settings.is_llm_active:
+            try:
+                from prime.agents import run_analyst_agent, run_editor_agent
+
+                logger.info("LLM_ENABLED=True: запуск Агента-Аналитика и Агента-Редактора...")
+                context_payload = {
+                    "report_date": report_date.isoformat(),
+                    "target_day": target_day.isoformat(),
+                    "dq_ok": dq_ok,
+                    "failed_checks": [
+                        {"name": c.name, "details": c.details}
+                        for c in dq_results
+                        if not c.passed
+                    ],
+                    "daily": metrics["daily"],
+                    "previous_daily": previous_daily,
+                    "weekly": metrics["weekly"],
+                    "factors": factors,
+                    "external": external,
+                    "anomalies": [a.message for a in anomalies],
+                }
+                insights = run_analyst_agent(context_payload, settings)
+                text = run_editor_agent(text, insights, settings)
+                logger.info("Мультиагентный отчёт успешно сформирован")
+            except Exception as llm_exc:
+                logger.warning(
+                    "Сбой LLM или таймаут API (%s) — сработал Fallback на шаблонный генератор",
+                    _safe_error(llm_exc, settings),
+                )
         save_report_results(
             report_date,
             target_day,
