@@ -9,6 +9,7 @@ from aiogram.types import Message
 from prime.config import get_settings
 from prime.agents import get_latest_db_context, run_devops_agent
 
+
 load_dotenv()
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -223,6 +224,9 @@ async def handle_free_text(message: Message):
     else:
         await _notify_admin(message, f"вопрос к агенту: «{message.text[:60]}»")
         await message.answer(decision.get("reply", "Не удалось распознать команду."))
+        chart_path = decision.get("chart_path")
+        if chart_path and Path(chart_path).exists():
+            await message.answer_photo(FSInputFile(chart_path))
 
 async def main():
     if not TOKEN:
