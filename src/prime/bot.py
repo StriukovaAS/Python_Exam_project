@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -6,15 +7,17 @@ from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import Message
-from prime.config import get_settings
+from prime.config import Settings, get_settings
 from prime.agents import get_latest_db_context, run_devops_agent
+from prime.cli import setup_logging
 
 
+logger = logging.getLogger(__name__)
 load_dotenv()
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 
-bot = Bot(token=TOKEN)
+bot: Bot | None = None
 dp = Dispatcher()
 
 ADMIN_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -26,13 +29,21 @@ ALLOWED_CHAT_IDS = {
 
 def is_authorized(message: Message) -> bool:
     if not ALLOWED_CHAT_IDS:
-        return True
+        return False
     return str(message.chat.id) in ALLOWED_CHAT_IDS
+
+
+def _safe_cli_error(error: str, settings: Settings) -> str:
+    for secret in (settings.dsn, settings.telegram_bot_token, settings.telegram_chat_id):
+        if secret:
+            error = error.replace(str(secret), "***")
+    return error[-400:]
+
 
 async def _notify_admin(message: Message, action_desc: str) -> None:
     """Отправляет тебе уведомление, если запрос инициировала коллега."""
     requester_id = str(message.chat.id)
-    if ADMIN_CHAT_ID and requester_id != ADMIN_CHAT_ID:
+    if bot is not None and ADMIN_CHAT_ID and requester_id != ADMIN_CHAT_ID:
         user_label = f"@{message.from_user.username}" if message.from_user and message.from_user.username else f"ID {requester_id}"
         await bot.send_message(
             ADMIN_CHAT_ID,
@@ -40,7 +51,7 @@ async def _notify_admin(message: Message, action_desc: str) -> None:
         )
 
 async def _run_cli_for_user(message: Message, args: list[str]) -> tuple[int, str, str]:
-    """Запускает CLI-команду с перенаправлением отчёта и графика в чат автора запроса."""
+    """Запускает CLI-команду с перенаправлением отчета и графика в чат автора запроса."""
     env = {**os.environ, "TELEGRAM_CHAT_ID": str(message.chat.id)}
     proc = await asyncio.create_subprocess_exec(
         "uv", "run", "prime", *args,
@@ -49,13 +60,13 @@ async def _run_cli_for_user(message: Message, args: list[str]) -> tuple[int, str
         env=env,
     )
     stdout, stderr = await proc.communicate()
-    return proc.returncode, stdout.decode(), stderr.decode()
+    return proc.returncode, stdout.decode(), _safe_cli_error(stderr.decode(), get_settings())
 
 from datetime import date, timedelta
 from aiogram.types import FSInputFile
 
 async def _send_cached_report_if_exists(message: Message, target_date: str) -> bool:
-    """Если отчёт за target_date уже есть в data/reports/, сразу отправляет его и график пользователю."""
+    """Если отчет за target_date уже есть в data/reports/, сразу отправляет его и график пользователю."""
     settings = get_settings()
     report_file = settings.reports_dir / f"report_{target_date}.txt"
     if not report_file.exists():
@@ -138,13 +149,13 @@ async def cmd_report(message: Message):
     target_date = parts[1]
     await _notify_admin(message, f"команда /report {target_date}")
     if await _send_cached_report_if_exists(message, target_date):
-        await message.answer(f"📂 Отправил готовый отчёт за `{target_date}` из архива `data/reports/`.", parse_mode="Markdown")
+        await message.answer(f"📂 Отправил готовый отчет за `{target_date}` из архива `data/reports/`.", parse_mode="Markdown")
         return
 
-    await message.answer(f"⚙️ Формирую новый отчёт за `{target_date}`...", parse_mode="Markdown")
+    await message.answer(f"⚙️ Формирую новый отчет за `{target_date}`...", parse_mode="Markdown")
     code, _, err = await _run_cli_for_user(message, ["report", "--date", target_date])
     if code != 0:
-        await message.answer(f"❌ Ошибка при формировании отчёта:\n`{err[-400:]}`", parse_mode="Markdown")
+        await message.answer(f"❌ Ошибка при формировании отчета:\n`{err[-400:]}`", parse_mode="Markdown")
 
 @dp.message(Command("replay"))
 async def cmd_replay(message: Message):
@@ -157,7 +168,7 @@ async def cmd_replay(message: Message):
         await message.answer(f"❌ Ошибка replay:\n`{err[-400:]}`", parse_mode="Markdown")
     else:
         out_text = out.strip() or "Шаг выполнен."
-        await message.answer(f"✅ Replay завершён:\n`{out_text[-400:]}`", parse_mode="Markdown")
+        await message.answer(f"✅ Replay завершен:\n`{out_text[-400:]}`", parse_mode="Markdown")
 
 
 @dp.message(F.text)
@@ -193,9 +204,9 @@ async def handle_free_text(message: Message):
     target_date = decision.get("date")
 
     if action == "report" and target_date:
-        await _notify_admin(message, f"запрос отчёта за {target_date}")
+        await _notify_admin(message, f"запрос отчета за {target_date}")
         if await _send_cached_report_if_exists(message, target_date):
-            await message.answer(f"📂 Отправил готовый отчёт за `{target_date}` из архива.", parse_mode="Markdown")
+            await message.answer(f"📂 Отправил готовый отчет за `{target_date}` из архива.", parse_mode="Markdown")
             return
 
         await message.answer(f"⚙️ Запускаю `prime report --date {target_date}`...", parse_mode="Markdown")
@@ -229,9 +240,13 @@ async def handle_free_text(message: Message):
             await message.answer_photo(FSInputFile(chart_path))
 
 async def main():
+    global bot
     if not TOKEN:
         raise RuntimeError("Не задан TELEGRAM_BOT_TOKEN в .env")
-    print("Бот запущен и слушает команды...")
+    settings = get_settings()
+    setup_logging(settings)
+    bot = Bot(token=TOKEN)
+    logger.info("Бот запущен и слушает команды")
     await dp.start_polling(bot)
 
 

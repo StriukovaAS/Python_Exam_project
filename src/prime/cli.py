@@ -38,12 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prime", description="Мониторинг подписки ПРАЙМ")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    report = commands.add_parser("report", help="Отчёт за дату; анализируется предыдущий день")
+    report = commands.add_parser("report", help="Отчет за дату; анализируется предыдущий день")
     report.add_argument("--date", required=True, type=_date)
     report.add_argument("--no-telegram", action="store_true", help="Не отправлять в Telegram")
-    report.add_argument("--output", type=Path, help="Дополнительный путь для текстового отчёта")
+    report.add_argument("--output", type=Path, help="Дополнительный путь для текстового отчета")
 
-    replay = commands.add_parser("replay", help="Обработать следующий необработанный отчёт")
+    replay = commands.add_parser("replay", help="Обработать следующий необработанный отчет")
     replay.add_argument("--no-telegram", action="store_true")
 
     backfill = commands.add_parser("backfill", help="Пересчитать даты событий без Telegram")
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             output_path=args.output,
             settings=settings,
         )
-        sys.stdout.write(result.text + f"\n\nФайл отчёта: {result.text_path}\n")
+        sys.stdout.write(result.text + f"\n\nФайл отчета: {result.text_path}\n")
         return 0
 
     if args.command == "replay":
@@ -84,8 +84,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         save_replay_state(next_date, settings.db_path)
         sys.stdout.write(
-            f"Обработан отчёт {next_date}; следующий запуск продолжит последовательность.\n"
-            f"Файл отчёта: {result.text_path}\n"
+            f"Обработан отчет {next_date}; следующий запуск продолжит последовательность.\n"
+            f"Файл отчета: {result.text_path}\n"
         )
         return 0
 
@@ -96,11 +96,11 @@ def main(argv: list[str] | None = None) -> int:
         processed = 0
         while current <= args.end:
             report_date = current + timedelta(days=1)
-            logger.info("Backfill: события %s, отчёт %s", current, report_date)
+            logger.info("Backfill: события %s, отчет %s", current, report_date)
             build_report(report_date, send_telegram=False, settings=settings)
             current += timedelta(days=1)
             processed += 1
-        sys.stdout.write(f"Backfill завершён: обработано дат {processed}, Telegram не использовался.\n")
+        sys.stdout.write(f"Backfill завершен: обработано дат {processed}, Telegram не использовался.\n")
         return 0
 
     if args.command == "external":

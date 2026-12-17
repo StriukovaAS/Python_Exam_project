@@ -39,7 +39,7 @@ def _strip_thinking(text: str) -> str:
     text = text.strip()
     # Защита на случай, если модель начала рассуждать по-английски без тега <think>
     if text.startswith(("?", "Okay", "Let's", "We need", "They ask", "First")):
-        lines = [line for line in text.splitlines() if re.search(r"[а-яА-ЯёЁ]", line)]
+        lines = [line for line in text.splitlines() if re.search(r"[а-яА-ЯеЕ]", line)]
         if lines:
             text = "\n".join(lines).strip()
     return text
@@ -62,7 +62,7 @@ def _chat_messages(
     resp.raise_for_status()
     data = resp.json()
     msg = data["choices"][0]["message"]
-    # Если Strata разделила reasoning_content и content, берём чистый content
+    # Если Strata разделила reasoning_content и content, берем чистый content
     raw_content = msg.get("content") or ""
     return _strip_thinking(raw_content)
 
@@ -73,9 +73,9 @@ def _execute_readonly_sql(sql: str, settings: Settings) -> str:
         return "ОШИБКА: разрешены только SELECT/WITH запросы."
     forbidden = r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|PRAGMA|ATTACH|REPLACE|CREATE)\b"
     if re.search(forbidden, cleaned, flags=re.IGNORECASE):
-        return "ОШИБКА: обнаружено запрещённое SQL-слово."
+        return "ОШИБКА: обнаружено запрещенное SQL-слово."
     if not settings.db_path.exists():
-        return "Локальная БД ещё не создана."
+        return "Локальная БД еще не создана."
 
     try:
         uri = f"file:{settings.db_path.resolve()}?mode=ro"
@@ -205,49 +205,12 @@ def _fetch_date_via_cli(target_event_date: str) -> str:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
         if proc.returncode == 0:
-            return f"Данные за event_date={target_event_date} (отчёт {rep_date}) успешно загружены в SQLite."
+            return f"Данные за event_date={target_event_date} (отчет {rep_date}) успешно загружены в SQLite."
         return f"Ошибка загрузки CLI (код {proc.returncode}): {proc.stderr[-500:]}"
     except Exception as exc:
         return f"Сбой вызова CLI: {exc}"
 
     
-def run_devops_agent(
-    user_message: str,
-    settings: Settings,
-    chat_id: int = 0,
-) -> dict[str, Any]:
-    history = _CHAT_MEMORY.setdefault(chat_id, deque(maxlen=8))
-    history.append({"role": "user", "content": user_message})
-
-    system_prompt = (
-        "Ты — автономный Агент-DevOps и аналитик данных проекта ПРАЙМ. "
-        "Ты помнишь контекст диалога, можешь сам проверять данные в SQLite, подгружать даты и строить графики.\n"
-        f"{DB_SCHEMA_HINT}\n"
-        "ВАЖНОЕ ПРАВИЛО ДАТ:\n"
-        "- В таблицах БД колонка event_date — это дата фактических событий (платежей, подписок).\n"
-        "- Отчёт за дату report_date формируется по событиям за предыдущий день (event_date = report_date - 1 день).\n"
-        "- Если SQL-запрос по event_date вернул 0 строк, ты МОЖЕШЬ сам подгрузить эту дату из внешней БД "
-        "с помощью action='fetch_date' (указав в поле date нужный event_date в формате YYYY-MM-DD), а затем повторить SQL.\n\n"
-        "Отвечай СТРОГО одним валидным JSON без markdown-обёрток:\n"
-        '{"action": "sql|fetch_date|report|replay|external|status|reply", "sql": "SELECT ... или null", '
-        '"date": "YYYY-MM-DD или null", "reply": "ответ пользователю или пояснение шага", '
-        '"chart": {"type": "bar|line", "title": "Заголовок", "y_label": "Ось Y", "labels": ["A", "B"], "values":} или null}\n\n'
-        "Правила выбора action:\n"
-        "- Если нужно проверить метрики, каналы или причины аномалий -> action='sql' с точным SELECT-запросом.\n"
-        "- Если в SQLite пусто (0 строк) за нужный event_date -> action='fetch_date', date='YYYY-MM-DD' (дата событий).\n"
-        "- Если просят сформировать и прислать в чат полный отчёт за дату отчёта -> action='report', date='YYYY-MM-DD'.\n"
-        "- Если просят продвинуть симуляцию / следующий день -> action='replay'.\n"
-        "- Если просят курсы валют / биржу за дату -> action='external', date='YYYY-MM-DD'.\n"
-        "- Если спрашивают статус сервера/БД -> action='status'.\n"
-        "- Если просят построить график или диаграмму: сначала получи цифры через action='sql', а затем верни "
-        "action='reply' с выводом в 'reply' и заполненным объектом 'chart' (массивы labels и values одинаковой длины, "
-        "values — только числа). Если график не просили, ставь chart=null."
-    )
-
-    working_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
-    working_messages.extend(list(history))
-
-    # Агентный цикл (до 5 шагов: проверка SQL -> подгрузка при пустоте -> повторный SQL -> вывод)
 # 3. АГЕНТ-DEVOPS + ИССЛЕДОВАТЕЛЬ (Память + цикл вызова SQL, CLI и графиков)
 def run_devops_agent(
     user_message: str,
@@ -263,10 +226,10 @@ def run_devops_agent(
         f"{DB_SCHEMA_HINT}\n"
         "ВАЖНОЕ ПРАВИЛО ДАТ:\n"
         "- В таблицах БД колонка event_date — это дата фактических событий (платежей, подписок).\n"
-        "- Отчёт за дату report_date формируется по событиям за предыдущий день (event_date = report_date - 1 день).\n"
+        "- Отчет за дату report_date формируется по событиям за предыдущий день (event_date = report_date - 1 день).\n"
         "- Если SQL-запрос по event_date вернул 0 строк, ты МОЖЕШЬ сам подгрузить эту дату из внешней БД "
         "с помощью action='fetch_date' (указав в поле date нужный event_date в формате YYYY-MM-DD), а затем повторить SQL.\n\n"
-        "Отвечай СТРОГО одним валидным JSON без markdown-обёрток:\n"
+        "Отвечай СТРОГО одним валидным JSON без markdown-оберток:\n"
         '{"action": "sql|fetch_date|report|replay|external|status|reply", "sql": "SELECT ... или null", '
         '"date": "YYYY-MM-DD или null", "reply": "ответ пользователю или пояснение шага", '
         '"chart": {"type": "bar|line|pie|barh", "title": "Заголовок", "y_label": "Ось значений", '
@@ -274,7 +237,7 @@ def run_devops_agent(
         "Правила выбора action и графиков:\n"
         "- Если нужно проверить метрики, каналы или причины аномалий -> action='sql' с точным SELECT-запросом.\n"
         "- Если в SQLite пусто (0 строк) за нужный event_date -> action='fetch_date', date='YYYY-MM-DD' (дата событий).\n"
-        "- Если просят сформировать и прислать в чат полный отчёт за дату отчёта -> action='report', date='YYYY-MM-DD'.\n"
+        "- Если просят сформировать и прислать в чат полный отчет за дату отчета -> action='report', date='YYYY-MM-DD'.\n"
         "- Если просят продвинуть симуляцию / следующий день -> action='replay'.\n"
         "- Если просят курсы валют / биржу за дату -> action='external', date='YYYY-MM-DD'.\n"
         "- Если спрашивают статус сервера/БД -> action='status'.\n"
@@ -306,7 +269,7 @@ def run_devops_agent(
                 {
                     "role": "user",
                     "content": f"Результат SQL-запроса:\n{sql_result}\n"
-                               "Если 0 строк и дату ещё не подгружали — вызови action='fetch_date' с нужным event_date. "
+                               "Если 0 строк и дату еще не подгружали — вызови action='fetch_date' с нужным event_date. "
                                "Если данные есть — верни action='reply' с анализом (и заполни 'chart', если просили график).",
                 }
             )
@@ -343,7 +306,7 @@ def run_devops_agent(
 def get_latest_db_context(settings: Settings) -> str:
     """Читает последние сводки из локальной SQLite для статуса."""
     if not settings.db_path.exists():
-        return "Локальная база SQLite ещё не создана."
+        return "Локальная база SQLite еще не создана."
     with sqlite3.connect(settings.db_path) as conn:
         rows = conn.execute(
             "SELECT report_date, event_date, status FROM report_runs ORDER BY run_id DESC LIMIT 5"

@@ -1,13 +1,43 @@
 import logging
+import os
 import time
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 
+import certifi
 import requests
 
-from prime.config import Settings, get_settings
+from prime.config import PROJECT_ROOT, Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+def _ca_bundle() -> str:
+    russian_root = PROJECT_ROOT / "src/prime/certs/russian_trusted_root_ca.pem"
+    if not russian_root.exists():
+        return certifi.where()
+    bundle = PROJECT_ROOT / "data/prime_ca_bundle.pem"
+    temporary = bundle.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        if not bundle.exists() or bundle.stat().st_mtime < russian_root.stat().st_mtime:
+            bundle.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(
+                certifi.contents() + "\n" + russian_root.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            temporary.replace(bundle)
+    except OSError as exc:
+        logger.warning("Не удалось обновить CA-bundle: %s", type(exc).__name__)
+        return certifi.where()
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(bundle)
+
+
+def _change_pct(current: float, previous: float) -> float | None:
+    if not previous:
+        return None
+    return round((current / previous - 1) * 100, 2)
 
 
 def _get_with_retries(
@@ -25,6 +55,7 @@ def _get_with_retries(
                 params=params,
                 headers={"User-Agent": "PrimeMonitor/1.0"},
                 timeout=settings.request_timeout,
+                verify=_ca_bundle(),
             )
             response.raise_for_status()
             return response
@@ -86,23 +117,41 @@ def fetch_moex_imoex(target_day: date, settings: Settings | None = None) -> dict
         if not valid_rows:
             return {
                 "status": "error",
-                "error": "Нет торговых данных IMOEX не позже даты отчёта",
+                "error": "Нет торговых данных IMOEX не позже даты отчета",
                 "requested_date": target_day.isoformat(),
             }
         trade_date, close = valid_rows[-1]
-        return {
+        result = {
             "status": "ok",
             "imoex_close": round(float(close), 2),
             "trade_date": trade_date,
             "requested_date": target_day.isoformat(),
         }
+        if len(valid_rows) >= 2:
+            previous_trade_date, previous_close = valid_rows[-2]
+            result.update({
+                "previous_close": round(float(previous_close), 2),
+                "previous_trade_date": previous_trade_date,
+                "change_pct": _change_pct(float(close), float(previous_close)),
+            })
+        return result
     except Exception as exc:
         logger.error("MOEX за %s: %s", target_day, exc)
         return {"status": "error", "error": str(exc), "requested_date": target_day.isoformat()}
 
 
 def fetch_external_data(target_day: date, settings: Settings | None = None) -> dict:
+    cbr = fetch_cbr_usd(target_day, settings)
+    if cbr["status"] == "ok":
+        previous_cbr = fetch_cbr_usd(target_day - timedelta(days=1), settings)
+        if previous_cbr["status"] == "ok":
+            previous_rate = previous_cbr["usd_rate"]
+            cbr.update({
+                "previous_usd_rate": previous_rate,
+                "previous_cbr_date": previous_cbr["cbr_date"],
+                "change_pct": _change_pct(cbr["usd_rate"], previous_rate),
+            })
     return {
-        "cbr": fetch_cbr_usd(target_day, settings),
+        "cbr": cbr,
         "moex": fetch_moex_imoex(target_day, settings),
     }

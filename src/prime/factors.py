@@ -99,7 +99,7 @@ def create_waterfall_chart(factors: dict, chart_path: Path) -> Path:
     import matplotlib.pyplot as plt
 
     chart_path.parent.mkdir(parents=True, exist_ok=True)
-    labels = ["Прошлая\nнеделя", "Активные\nподписки", "Платежи\nна подписку", "Средний\nплатёж", "Текущая\nнеделя"]
+    labels = ["Прошлая\nнеделя", "Активные\nподписки", "Платежи\nна подписку", "Средний\nплатеж", "Текущая\nнеделя"]
     changes = [factors["factor_active"], factors["factor_payments"], factors["factor_avg"]]
     values = [factors["revenue_period1"], *changes, factors["revenue_period2"]]
     bottoms = [0.0]
@@ -159,5 +159,5 @@ def format_factor_analysis(factors: dict) -> str:
         f"Изменение: {factors['delta_revenue']:+,.2f} ₽".replace(",", " "),
         f"Активные подписки: {factors['factor_active']:+,.2f} ₽".replace(",", " "),
         f"Платежи на подписку: {factors['factor_payments']:+,.2f} ₽".replace(",", " "),
-        f"Средний платёж: {factors['factor_avg']:+,.2f} ₽".replace(",", " "),
+        f"Средний платеж: {factors['factor_avg']:+,.2f} ₽".replace(",", " "),
     ])

@@ -95,6 +95,8 @@ class Settings:
     def set_llm_state(self, enabled: bool) -> None:
         self.llm_state_file.parent.mkdir(parents=True, exist_ok=True)
         self.llm_state_file.write_text("true" if enabled else "false", encoding="utf-8")
+
+    @property
     def telegram_configured(self) -> bool:
         placeholders = {"", "your_bot_token_here", "your_chat_id_here"}
         return (

@@ -12,7 +12,7 @@ from prime.db import init_local_db
 METRIC_NAMES = {
     "revenue": "Выручка, ₽",
     "success_payments": "Успешные оплаты",
-    "avg_payment": "Средний платёж, ₽",
+    "avg_payment": "Средний платеж, ₽",
     "payment_failure_rate": "Доля ошибок оплаты",
     "active_subs": "Активные подписки",
     "new_subs": "Новые подписки",
@@ -52,7 +52,7 @@ def main() -> None:
     modified_at = settings.db_path.stat().st_mtime
     metrics = load_daily_metrics(str(settings.db_path), modified_at)
     if metrics.empty:
-        st.info("Нет сохранённых метрик. Сначала выполните `uv run prime report --date 2026-08-24 --no-telegram`.")
+        st.info("Нет сохраненных метрик. Сначала выполните `uv run prime report --date 2026-08-24 --no-telegram`.")
         st.stop()
 
     min_date = metrics.index.min().date()
@@ -71,7 +71,7 @@ def main() -> None:
         (metrics.index.date >= start_date) & (metrics.index.date <= end_date)
     ]
 
-    st.caption("Все графики используют сохранённые результаты; учебная база не вызывается.")
+    st.caption("Все графики используют сохраненные результаты; учебная база не вызывается.")
     latest = metrics.iloc[-1]
     columns = st.columns(4)
     columns[0].metric("Выручка последнего дня", f"{latest['revenue']:,.0f} ₽".replace(",", " "))
@@ -93,7 +93,7 @@ def main() -> None:
     with quality_tab:
         quality = load_table(str(settings.db_path), modified_at, "dq_results")
         if quality.empty:
-            st.info("Проверки ещё не сохранены.")
+            st.info("Проверки еще не сохранены.")
         else:
             quality["passed"] = quality["passed"].map({1: "OK", 0: "FAIL"})
             st.dataframe(
@@ -116,17 +116,17 @@ def main() -> None:
     with factors_tab:
         factors = load_table(str(settings.db_path), modified_at, "factor_results")
         if factors.empty:
-            st.info("Факторный анализ ещё не рассчитан.")
+            st.info("Факторный анализ еще не рассчитан.")
         else:
             report_date = st.selectbox(
-                "Дата отчёта", factors["report_date"].sort_values(ascending=False).tolist()
+                "Дата отчета", factors["report_date"].sort_values(ascending=False).tolist()
             )
             selected = factors.loc[factors["report_date"] == report_date].iloc[0]
             payload = json.loads(selected["payload"])
             values = {
                 "Активные подписки": payload["factor_active"],
                 "Платежи на подписку": payload["factor_payments"],
-                "Средний платёж": payload["factor_avg"],
+                "Средний платеж": payload["factor_avg"],
             }
             st.write(f"Периоды: {payload['period1']} и {payload['period2']}")
             st.write(f"Изменение выручки: {payload['delta_revenue']:+,.2f} ₽".replace(",", " "))

@@ -14,9 +14,9 @@ def n_per_group(sigma: float, mde: float, alpha: float = 0.05, power: float = 0.
     return math.ceil(2 * (za + zb) ** 2 * sigma ** 2 / mde ** 2)
 
 def diff_ci(t: pd.Series, c: pd.Series, alpha: float = 0.05) -> dict:
-    """Разность средних test − control, её 95 % интервал и p-значение."""
+    """Разность средних test − control, ее 95 % интервал и p-значение."""
     d = t.mean() - c.mean()
-    # Стандартная ошибка разности: дисперсия каждой группы делится на её размер.
+    # Стандартная ошибка разности: дисперсия каждой группы делится на ее размер.
     se = (t.var() / len(t) + c.var() / len(c)) ** 0.5
     q = NormalDist().inv_cdf(1 - alpha / 2)
     p = 2 * (1 - NormalDist().cdf(abs(d / se)))

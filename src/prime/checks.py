@@ -66,7 +66,7 @@ def run_quality_checks(
             "day_completeness_time",
             passed,
             (
-                f"Последний платёж: {latest.strftime('%H:%M UTC')}; "
+                f"Последний платеж: {latest.strftime('%H:%M UTC')}; "
                 f"порог полноты: {settings.dq_completeness_hour:02d}:00 UTC."
             ),
         ))
@@ -79,7 +79,7 @@ def run_quality_checks(
     ))
 
     volume_passed = True
-    volume_details = "Недостаточно истории для сравнения объёма."
+    volume_details = "Недостаточно истории для сравнения объема."
     if db_path.exists():
         init_local_db(db_path)
         with sqlite3.connect(db_path) as conn:
@@ -110,6 +110,10 @@ def run_quality_checks(
     numeric_columns = ("success_count", "failed_count", "revenue")
     invalid_numbers = any(
         (payments[column] < 0).any() for column in numeric_columns if column in payments
+    )
+    activity_columns = ("tx_count", "tx_turnover", "sessions_count", "tickets_count")
+    invalid_numbers = invalid_numbers or any(
+        (activity[column] < 0).any() for column in activity_columns if column in activity
     )
     attempts = total_success + total_failed
     fail_rate = total_failed / attempts if attempts else 0.0

@@ -89,6 +89,25 @@ def detect_anomalies(
         canceled_delta >= max(3, canceled_baseline * settings.alert_relative_change)
         and _is_extreme(current["canceled_subs"], canceled_history, settings.alert_zscore, "high")
     ):
+        channel_details = ""
+        with sqlite3.connect(db_path) as conn:
+            channel_rows = conn.execute(
+                """
+                SELECT channel, canceled_count
+                FROM daily_subscriptions
+                WHERE event_date = ? AND canceled_count > 0
+                ORDER BY canceled_count DESC
+                """,
+                (target_day.isoformat(),),
+            ).fetchall()
+        if channel_rows:
+            channel, channel_canceled = channel_rows[0]
+            channel_share = channel_canceled / current["canceled_subs"]
+            formatted_channel_canceled = f"{channel_canceled:,}".replace(",", " ")
+            channel_details = (
+                f" Основной канал: {channel} — {formatted_channel_canceled} "
+                f"({channel_share:.1%} всех отмен)."
+            )
         anomalies.append(Anomaly(
             "cancellations_spike",
             target_day,
@@ -96,7 +115,8 @@ def detect_anomalies(
             canceled_baseline,
             (
                 f"Отмены подписок: {current['canceled_subs']}, обычно {canceled_baseline:.0f} "
-                f"в этот день недели (+{canceled_delta:.0f}). Проверьте причины отмен и изменения тарифов."
+                f"в этот день недели (+{canceled_delta:.0f}).{channel_details} "
+                "Проверьте причины отмен и изменения тарифов."
             ),
         ))
 
@@ -115,7 +135,7 @@ def detect_anomalies(
             failure_baseline,
             (
                 f"Доля неуспешных оплат выросла до {current['payment_failure_rate']:.1%} "
-                f"при обычном уровне {failure_baseline:.1%}. Проверьте платёжный шлюз."
+                f"при обычном уровне {failure_baseline:.1%}. Проверьте платежный шлюз."
             ),
         ))
 
@@ -164,6 +184,33 @@ def save_anomalies(anomalies: list[Anomaly], db_path: Path = LOCAL_DB_PATH) -> N
         )
 
 
+def filter_anomaly_repeats(
+    anomalies: list[Anomaly],
+    db_path: Path = LOCAL_DB_PATH,
+    cooldown_days: int = 6,
+) -> list[Anomaly]:
+    init_local_db(db_path)
+    filtered = []
+    with sqlite3.connect(db_path) as conn:
+        for anomaly in anomalies:
+            previous = conn.execute(
+                """
+                SELECT 1 FROM alerts
+                WHERE rule = ? AND event_date < ? AND event_date >= date(?, ?)
+                LIMIT 1
+                """,
+                (
+                    anomaly.rule,
+                    anomaly.event_date.isoformat(),
+                    anomaly.event_date.isoformat(),
+                    f"-{cooldown_days} days",
+                ),
+            ).fetchone()
+            if previous is None:
+                filtered.append(anomaly)
+    return filtered
+
+
 def get_unsent_anomalies(
     target_day: date,
     db_path: Path = LOCAL_DB_PATH,
@@ -186,7 +233,7 @@ def get_unsent_anomalies(
             """,
             (target_day.isoformat(), f"-{cooldown_days} days"),
         ).fetchall()
-    return [Anomaly(row[1], date.fromisoformat(row[0]), row[3], row[4], row[2]) for row in rows]
+    return [Anomaly(row[1], date.fromisoformat(row[0]), row[2], row[3], row[4]) for row in rows]
 
 
 def mark_alert_sent(anomaly: Anomaly, db_path: Path = LOCAL_DB_PATH) -> None:

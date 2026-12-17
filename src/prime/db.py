@@ -154,28 +154,61 @@ def fetch_range_from_source(
                 :end_dt - interval '1 day',
                 interval '1 day'
             ) AS day_start
+        ),
+        channels AS (
+            SELECT DISTINCT COALESCE(c.acquisition_channel, 'без канала') AS channel
+            FROM {schema}.subscriptions s
+            JOIN {schema}.clients c ON c.client_id = s.owner_client_id
+        ),
+        grid AS (
+            SELECT d.day_start, c.channel
+            FROM days d CROSS JOIN channels c
+        ),
+        starts AS (
+            SELECT s.started_at::date AS event_date,
+                   COALESCE(c.acquisition_channel, 'без канала') AS channel,
+                   COUNT(*) AS cnt
+            FROM {schema}.subscriptions s
+            JOIN {schema}.clients c ON c.client_id = s.owner_client_id
+            WHERE s.started_at < :end_dt
+            GROUP BY 1, 2
+        ),
+        ends AS (
+            SELECT s.ended_at::date AS event_date,
+                   COALESCE(c.acquisition_channel, 'без канала') AS channel,
+                   COUNT(*) AS cnt
+            FROM {schema}.subscriptions s
+            JOIN {schema}.clients c ON c.client_id = s.owner_client_id
+            WHERE s.ended_at < :end_dt
+            GROUP BY 1, 2
+        ),
+        prior AS (
+            SELECT COALESCE(c.acquisition_channel, 'без канала') AS channel,
+                   COUNT(*) FILTER (WHERE s.started_at < :start_dt) AS started_before,
+                   COUNT(*) FILTER (WHERE s.ended_at < :start_dt) AS ended_before
+            FROM {schema}.subscriptions s
+            JOIN {schema}.clients c ON c.client_id = s.owner_client_id
+            GROUP BY 1
         )
         SELECT
-            d.day_start::date AS event_date,
-            COALESCE(c.acquisition_channel, 'без канала') AS channel,
-            COUNT(s.subscription_id) FILTER (
-                WHERE s.started_at < d.day_start + interval '1 day'
-                  AND (s.ended_at IS NULL OR s.ended_at >= d.day_start + interval '1 day')
-            ) AS active_count,
-            COUNT(s.subscription_id) FILTER (
-                WHERE s.started_at >= d.day_start
-                  AND s.started_at < d.day_start + interval '1 day'
-            ) AS new_count,
-            COUNT(s.subscription_id) FILTER (
-                WHERE s.ended_at >= d.day_start
-                  AND s.ended_at < d.day_start + interval '1 day'
-            ) AS canceled_count
-        FROM days d
-        LEFT JOIN {schema}.subscriptions s
-            ON s.started_at < d.day_start + interval '1 day'
-           AND (s.ended_at IS NULL OR s.ended_at >= d.day_start)
-        LEFT JOIN {schema}.clients c ON c.client_id = s.owner_client_id
-        GROUP BY 1, 2
+            g.day_start::date AS event_date,
+            g.channel,
+            COALESCE(p.started_before, 0)
+                + COALESCE(SUM(st.cnt) OVER (
+                    PARTITION BY g.channel ORDER BY g.day_start
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                ), 0)
+                - COALESCE(p.ended_before, 0)
+                - COALESCE(SUM(en.cnt) OVER (
+                    PARTITION BY g.channel ORDER BY g.day_start
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                ), 0) AS active_count,
+            COALESCE(st.cnt, 0) AS new_count,
+            COALESCE(en.cnt, 0) AS canceled_count
+        FROM grid g
+        LEFT JOIN prior p ON p.channel = g.channel
+        LEFT JOIN starts st ON st.event_date = g.day_start::date AND st.channel = g.channel
+        LEFT JOIN ends en ON en.event_date = g.day_start::date AND en.channel = g.channel
         ORDER BY 1, 2
         """
     )
@@ -294,7 +327,7 @@ def save_range_to_local(
             frame = _prepare_frame(data[key], start_day, end_day)
             if not frame.empty:
                 frame.to_sql(table, conn, if_exists="append", index=False)
-    logger.info("SQLite: атомарно сохранён период %s—%s", start_str, end_str)
+    logger.info("SQLite: атомарно сохранен период %s—%s", start_str, end_str)
 
 
 def save_day_to_local(
