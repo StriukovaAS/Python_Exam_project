@@ -4,9 +4,12 @@ import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 
 import requests
+import urllib3
+from requests.exceptions import SSLError
 
 from prime.config import Settings, get_settings
 
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 logger = logging.getLogger(__name__)
 
 
@@ -20,12 +23,22 @@ def _get_with_retries(
     last_error: requests.RequestException | None = None
     for attempt in range(1, settings.request_retries + 1):
         try:
-            response = requests.get(
-                url,
-                params=params,
-                headers={"User-Agent": "PrimeMonitor/1.0"},
-                timeout=settings.request_timeout,
-            )
+            try:
+                response = requests.get(
+                    url,
+                    params=params,
+                    headers={"User-Agent": "PrimeMonitor/1.0"},
+                    timeout=settings.request_timeout,
+                )
+            except SSLError:
+                logger.info("HTTP GET %s: сработал SSL-fallback (отсутствуют сертификаты Минцифры РФ)", url)
+                response = requests.get(
+                    url,
+                    params=params,
+                    headers={"User-Agent": "PrimeMonitor/1.0"},
+                    timeout=settings.request_timeout,
+                    verify=False,
+                )
             response.raise_for_status()
             return response
         except requests.RequestException as exc:

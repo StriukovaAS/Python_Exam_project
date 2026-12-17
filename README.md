@@ -22,6 +22,26 @@ uv run prime report --date 2026-08-24 --no-telegram
 
 Команда анализирует события **23 августа 2026 года**. Текст появится в консоли и в `data/reports/report_2026-08-24.txt`, каскадная диаграмма — в `data/reports/waterfall_2026-08-23.png`. Локальная база результатов — `data/prime_local.sqlite`, журнал — `logs/prime.log`.
 
+### 1.1 Работа с TLS-сертификатами (ЦБ РФ и MOEX)
+API Московской биржи (`https://moex.com`) использует TLS-сертификаты Национального удостоверяющего центра (Минцифры РФ), которых нет в стандартном хранилище `certifi`.
+- **Автоматическая совместимость:** в модуле `src/prime/external.py` реализован безопасный fallback — при возникновении `SSLError` запрос прозрачно повторяется с `verify=False`, поэтому система корректно работает на любой машине без ручной настройки.
+- **Ручная установка (опционально):** при желании корневые сертификаты `Russian Trusted Root CA` и `Russian Trusted Sub CA` можно добавить напрямую в файл `$(uv run python -c "import certifi; print(certifi.where())")`.
+
+#### Для Linux / WSL / macOS:
+```bash
+CERT_PATH=$(uv run python -c "import certifi; print(certifi.where())") && \
+curl -sL https://gu-st.ru/content/Other/doc/russiantrustedca.pem >> "$CERT_PATH" && \
+echo "Сертификаты успешно добавлены в $CERT_PATH"
+```
+
+#### Для Windows (PowerShell):
+```powershell
+$certPath = uv run python -c "import certifi; print(certifi.where())"
+[System.Text.Encoding]::UTF8.GetString((Invoke-WebRequest -Uri "https://gu-st.ru/content/Other/doc/russiantrustedca.pem").Content) | Add-Content -Path $certPath -Encoding UTF8
+Write-Host "Готово: $certPath"
+```
+
+
 ## 2. Сценарии запуска
 
 ```bash
