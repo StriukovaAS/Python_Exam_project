@@ -16,6 +16,7 @@ cat > "$PLIST" <<EOF
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/bin/bash</string>
         <string>$PROJECT_DIR/scripts/run_replay.sh</string>
     </array>
     <key>WorkingDirectory</key>

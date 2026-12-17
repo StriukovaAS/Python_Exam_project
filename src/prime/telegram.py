@@ -72,7 +72,7 @@ class TelegramSender:
             finally:
                 if files is not None:
                     files["photo"][1].close()
-        raise RuntimeError(f"Не удалось выполнить Telegram {method}") from last_error
+        raise RuntimeError(f"Не удалось выполнить Telegram {method}") from None
 
     def send_message(self, text: str) -> None:
         for part in split_message(text):
