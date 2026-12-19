@@ -39,7 +39,7 @@ def _strip_thinking(text: str) -> str:
     text = text.strip()
     # Защита на случай, если модель начала рассуждать по-английски без тега <think>
     if text.startswith(("?", "Okay", "Let's", "We need", "They ask", "First")):
-        lines = [line for line in text.splitlines() if re.search(r"[а-яА-ЯеЕ]", line)]
+        lines = [line for line in text.splitlines() if re.search(r"[а-яА-ЯёЁ]", line)]
         if lines:
             text = "\n".join(lines).strip()
     return text

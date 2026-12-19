@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import date, timedelta
@@ -41,14 +42,17 @@ def build_parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report", help="Отчет за дату; анализируется предыдущий день")
     report.add_argument("--date", required=True, type=_date)
     report.add_argument("--no-telegram", action="store_true", help="Не отправлять в Telegram")
+    report.add_argument("--no-llm", action="store_true", help="Отключить LLM-слой (детерминированный отчет)")
     report.add_argument("--output", type=Path, help="Дополнительный путь для текстового отчета")
 
     replay = commands.add_parser("replay", help="Обработать следующий необработанный отчет")
-    replay.add_argument("--no-telegram", action="store_true")
+    replay.add_argument("--no-telegram", action="store_true", help="Не отправлять в Telegram")
+    replay.add_argument("--no-llm", action="store_true", help="Отключить LLM-слой (детерминированный отчет)")
 
     backfill = commands.add_parser("backfill", help="Пересчитать даты событий без Telegram")
     backfill.add_argument("--start", required=True, type=_date)
     backfill.add_argument("--end", required=True, type=_date)
+    backfill.add_argument("--no-llm", action="store_true", help="Отключить LLM-слой (детерминированный отчет)")
 
     external = commands.add_parser("external", help="Проверить внешние источники за дату событий")
     external.add_argument("--date", required=True, type=_date)
@@ -56,9 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if getattr(args, "no_llm", False):
+        os.environ["PRIME_LLM_FORCE_OFF"] = "1"
+
     settings = get_settings()
     setup_logging(settings)
-    args = build_parser().parse_args(argv)
 
     if args.command == "report":
         result = build_report(
